@@ -1,0 +1,86 @@
+name: Check 4126
+on:
+  push:
+    branches: [ci/check-4126]
+permissions:
+  contents: read
+env:
+  BASE: b6d8942386987c5b2724bcc57b80fb7bc6e079c4
+  FIX: 16a5fd28abe54a7ddc7716aae47669c4d6a15e56
+  W: io.openems.edge.core/src/io/openems/edge/core/componentmanager/OsgiValidateWorker.java
+  X: io.openems.edge.core/test/io/openems/edge/core/componentmanager/OsgiValidateWorkerTest.java
+jobs:
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 16a5fd28abe54a7ddc7716aae47669c4d6a15e56
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: git rev-parse HEAD && java -version
+      - name: Whole module suite and checkstyle
+        run: ./gradlew --no-daemon --continue :io.openems.edge.core:test :io.openems.edge.core:checkstyleMain :io.openems.edge.core:checkstyleTest --console=plain
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 16a5fd28abe54a7ddc7716aae47669c4d6a15e56
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Base with the new test must fail
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD~1)" = "$BASE"
+          git checkout -q "$BASE"
+          git checkout "$FIX" -- "$X"
+          git status --short
+          set +e
+          ./gradlew --no-daemon :io.openems.edge.core:test --tests io.openems.edge.core.componentmanager.OsgiValidateWorkerTest --console=plain > proof.log 2>&1
+          rc=$?
+          grep -vE '^$|^> Task.*(classes|jar|Java|Resources)' proof.log | tail -60
+          echo "proof rc=$rc"
+          test $rc -ne 0 && grep -q 'NoSuchElementException: No value present' proof.log && grep -q '1 tests, 0 passed, 1 failed' proof.log
+  format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 16a5fd28abe54a7ddc7716aae47669c4d6a15e56
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Eclipse formatter must change nothing
+        run: |
+          mkdir -p /tmp/f/lib && cd /tmp/f/lib
+          for j in org/eclipse/jdt:org.eclipse.jdt.core:3.48.0 org/eclipse/jdt:ecj:3.47.0 org/eclipse/platform:org.eclipse.core.runtime:3.35.100 org/eclipse/platform:org.eclipse.core.resources:3.25.0 org/eclipse/platform:org.eclipse.text:3.14.900 org/eclipse/platform:org.eclipse.equinox.common:3.21.100 org/eclipse/platform:org.eclipse.osgi:3.25.0 org/eclipse/platform:org.eclipse.core.jobs:3.15.900 org/eclipse/platform:org.eclipse.core.contenttype:3.9.1000 org/eclipse/platform:org.eclipse.equinox.preferences:3.12.200 org/osgi:org.osgi.service.prefs:1.1.2; do
+            IFS=: read -r g a v <<< "$j"; curl -sSfO "https://repo1.maven.org/maven2/$g/$a/$v/$a-$v.jar"
+          done
+          cat > /tmp/f/F.java <<'EOF'
+          import java.nio.file.*; import java.util.*;
+          import org.eclipse.jdt.core.*; import org.eclipse.jdt.core.formatter.*; import org.eclipse.jface.text.*;
+          public class F { public static void main(String[] a) throws Exception {
+           var p=new Properties(); try(var in=Files.newInputStream(Path.of(a[0]))){p.load(in);}
+           var o=new HashMap<String,String>(); p.forEach((k,v)->o.put(""+k,""+v));
+           var f=ToolFactory.createCodeFormatter(o, ToolFactory.M_FORMAT_EXISTING);
+           for(int i=1;i<a.length;i++){ var s=Files.readString(Path.of(a[i])); var e=f.format(CodeFormatter.K_COMPILATION_UNIT|CodeFormatter.F_INCLUDE_COMMENTS,s,0,s.length(),0,"\n");
+            if(e==null){System.out.println("NULL EDIT "+a[i]);continue;} var d=new Document(s); e.apply(d); boolean same=d.get().equals(s); System.out.println((same?"unchanged ":"CHANGED ")+Path.of(a[i]).getFileName()); if(!same)Files.writeString(Path.of(a[i]),d.get()); }}}
+          EOF
+          cd "$GITHUB_WORKSPACE"
+          sed 's/^\t\tfinal var sut = new/  final   var sut = new/' "$X" > /tmp/f/Control.java
+          java -cp "/tmp/f/lib/*" /tmp/f/F.java "$PWD/cnf/formatter.properties" "$PWD/$W" "$PWD/$X" /tmp/f/Control.java | tee /tmp/f/out
+          grep -q 'CHANGED Control.java' /tmp/f/out
+          git diff --exit-code
